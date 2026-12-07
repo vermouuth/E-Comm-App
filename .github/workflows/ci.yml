@@ -24,7 +24,8 @@ jobs:
           # so later runs take ~1 min instead of ~5
 
       - name: Build and run all tests
-        run: ./mvnw -B verify
+        working-directory: sb-ecomm/sb-ecomm   # the Maven project (pom.xml, mvnw) lives here, not at the repo root
+        run: chmod +x mvnw && ./mvnw -B verify   # mvnw is stored in git without the executable bit
         # -B = "batch mode": no interactive prompts and cleaner logs for machines.
         # If this command fails (any test fails), the step fails,
         # the job fails, and the PR gets a red ❌.
