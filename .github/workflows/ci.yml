@@ -23,6 +23,25 @@ jobs:
           cache: maven            # Saves downloaded dependencies between runs,
           # so later runs take ~1 min instead of ~5
 
+      - name: Create test config
+        # application*.properties are gitignored, so CI writes the test one; secrets are random per run.
+        working-directory: sb-ecomm/sb-ecomm
+        run: |
+          mkdir -p src/test/resources
+          cat > src/test/resources/application.properties <<EOF
+          spring.application.name=sb-ecomm
+          project.images=images/
+          spring.jpa.database-platform=org.hibernate.dialect.PostgreSQLDialect
+          spring.jpa.hibernate.ddl-auto=create-drop
+          spring.app.jwtSecret=$(openssl rand -base64 32)
+          spring.app.jwtExpirationMs=3000000
+          spring.app.ecom.jwtCookeName=springE-ComApp
+          mock.gateway.api-key=$(openssl rand -hex 16)
+          mock.gateway.signing-secret=$(openssl rand -hex 16)
+          mock.gateway.currency=EGP
+          server.port=8080
+          EOF
+
       - name: Build and run all tests
         working-directory: sb-ecomm/sb-ecomm   # the Maven project (pom.xml, mvnw) lives here, not at the repo root
         run: chmod +x mvnw && ./mvnw -B verify   # mvnw is stored in git without the executable bit
