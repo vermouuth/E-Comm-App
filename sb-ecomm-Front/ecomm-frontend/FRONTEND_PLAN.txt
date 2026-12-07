@@ -1,0 +1,277 @@
+E-COMM FRONTEND - BUILDING PLAN
+================================
+Source of truth: api-docs.json (OpenAPI 3.1). Rules: CLAUDE.md.
+Last updated: 2026-09-21
+
+
+0. BEFORE ANYTHING ELSE
+-----------------------
+The backend gained 6 endpoints (see section 2). api-docs.json is now STALE.
+With the backend running (needs its DB + springdoc enabled), run from this repo:
+
+    curl http://localhost:8080/v3/api-docs > api-docs.json
+    npm run gen:api
+
+Do not hand-edit api-docs.json or src/api/types.ts.
+
+
+1. STATE OF THE REPO
+--------------------
+DONE (slice 1, mostly):
+  - src/api/client.ts     axios, withCredentials, 401 -> /login?from=...
+  - src/api/auth.ts       signin, signout, useCurrentUser (GET /api/auth/user)
+  - src/hooks/useAuth.ts
+  - src/routes/Login.tsx, Layout.tsx, Home.tsx (placeholder), NotFound.tsx
+  - src/api/types.ts      generated (matches the OLD spec)
+
+MISSING from slice 1:
+  - Signup page
+  - RequireAuth / RequireAdmin route guards + 403 page
+  - QueryClient defaults (no retry on 4xx)
+  - getErrorMessage() helper (see section 4)
+
+
+2. ENDPOINTS ADDED TO THE BACKEND (all done, tested, not yet in api-docs.json)
+------------------------------------------------------------------------------
+  GET    /api/public/products/{productId}            product detail (404 if missing)
+  PUT    /api/user/carts/{productId}/quantity/{n}    SET quantity (not add). 0 removes the line.
+                                                     400 if n > stock or negative.
+  GET    /api/user/orders                            my orders, newest first
+  GET    /api/user/orders/{orderId}                  one of my orders (404 if not mine)
+  GET    /api/user/payments/order/{orderId}          payment of my order -> poll paymentStaus
+  PATCH  /api/user/addresses/{addressId}             edit my address (cannot change isDefault)
+  DELETE /api/user/addresses/{addressId}             delete my address
+
+Existing and unchanged:
+  PUT /api/user/addresses/{addressId}  = "set as default" (NOT an edit - use PATCH for that)
+
+
+3. STILL-OPEN ITEMS (decide / fix before or during the matching slice)
+-----------------------------------------------------------------------
+  a) PRODUCT IMAGES ARE NOT SERVED (backend).
+     ProductDto.image is only a filename (new products get "default.png").
+     Security permits /images/**, but no resource handler serves that path and
+     no images/ folder exists. Backend needs a handler mapping /images/** to the
+     upload folder. Frontend then builds:  ${VITE_API_BASE_URL}/images/${image}
+     Until then: use a placeholder image. Affects slices 2, 3, 6.
+
+  b) PAYMENT METHOD VALUES.
+     The spec example "card" is WRONG. The backend only accepts (case-insensitive):
+         "cash on delivery"   "debit card"   "credit card"
+     Anything else maps to null. Use exactly these three strings (URL-encoded)
+     in ?paymentMethod=. Consider asking the backend to return 400 for unknown
+     values.
+
+  c) checkoutUrl is only returned by the checkout call itself, and only for the
+     card methods. Cash on delivery returns no checkoutUrl (status PENDING).
+     GET .../payments/order/{orderId} never returns checkoutUrl.
+     Where the gateway sends the user back after paying is unknown - ask.
+
+  d) ADMIN ROLE STRING. UserInfoResponse.roles is string[]. Backend roles are
+     ROLE_USER / ROLE_SELLER / ROLE_ADMIN, so the admin check is
+     roles.includes("ROLE_ADMIN"). Confirm against a real GET /api/auth/user.
+
+  e) OrderDto.productDtoList items only carry name, quantity, price, discount
+     (no productId, no image). Fine for an order summary; not enough to link
+     back to the product.
+
+  f) An address is NOT default after creation. placeOrder needs a default
+     address (400 "Default address not found" otherwise). The UI must make the
+     user pick/set a default before checkout.
+
+  g) Orders auto-expire: a PENDING order is expired ~15 min after creation
+     (job runs every minute). Show a countdown / handle EXPIRED in the UI.
+
+  h) All DTO fields are optional in generated types. Wrap at the API layer
+     (small mappers) so components don't fill up with `?.` and `undefined`.
+
+
+4. CROSS-CUTTING RULES (apply to every slice)
+---------------------------------------------
+  - All calls live in src/api/*.ts as TanStack Query hooks. Components never
+    touch apiClient.
+  - Every query shows loading AND error state. No silent failures.
+  - Pagination: pageNumber is 1-BASED. Params: pageNumber, pageSize, sortBy,
+    sortOrder (asc|desc). Response: { <items>, pageNumber, pageSize,
+    totalPages, totalElements, isLastPage }. Keep them in the URL search params.
+  - Error shapes from the backend:
+        404/400 business error : { message, status }          (ApiResponse)
+        400 validation         : object of field -> message
+        401/403 from security  : { status, error, message, path }
+    getErrorMessage(error) in src/api/errors.ts turns any of these into a string.
+  - Empty results: /public/products/keyword/{k} and /public/categories/{id}/products
+    return 400 ("No Products exists...") when nothing matches - treat that as an
+    EMPTY LIST in the UI, not an error.
+  - 401 handling is global (redirect to /login). 403 needs its own page.
+  - Cache keys: one factory per domain, e.g. productKeys.list(params).
+  - After a cart/address mutation, either setQueryData with the returned CartDto
+    or invalidate the query. Cart mutations return the full CartDto.
+  - On signout, queryClient.clear() (already done).
+
+
+5. SLICES (build in this order, review each diff)
+-------------------------------------------------
+
+SLICE 1 - FINISH AUTH  (small)
+  Files: routes/Signup.tsx, routes/RequireAuth.tsx, routes/RequireAdmin.tsx,
+         routes/Forbidden.tsx, api/errors.ts; edit router.tsx, main.tsx.
+  - Signup: POST /api/auth/signup. Body: username (4-20), password (8-50),
+    email (8-50). Returns 200 { message }; then go to /login.
+    400 = username or email already taken.
+  - RequireAuth: while useCurrentUser is pending show a spinner; if logged out
+    redirect to /login?from=<path>.
+  - RequireAdmin: logged in but no ROLE_ADMIN -> Forbidden page.
+  - QueryClient default: retry false for 4xx.
+  Done when: sign up, log in, log out, and visiting a guarded route while
+  logged out all behave.
+
+SLICE 2 - CATALOG (public)
+  Files: api/products.ts, api/categories.ts, features/product/*,
+         routes/Home.tsx, CategoryPage.tsx, SearchPage.tsx, ProductPage.tsx.
+  Endpoints:
+    GET /api/public/products                       useProducts(params)
+    GET /api/public/products/keyword/{keyword}     useProductSearch(keyword, params)
+    GET /api/public/products/{productId}           useProduct(id)         [NEW]
+    GET /api/public/categories                     useCategories(params)
+    GET /api/public/categories/{id}                useCategory(id)
+    GET /api/public/categories/{id}/products       useCategoryProducts(id, params)
+  Routes: /  |  /categories/:id  |  /search?q=  |  /products/:id
+  UI: product grid, pagination bar (uses totalPages / isLastPage), sort
+  dropdown, category nav, search box in the Layout header, product card showing
+  price, specialPrice, discount, out-of-stock (quantity == 0).
+  Note: a ProductDto from the public list has quantity = STOCK. In the cart,
+  the same field means quantity IN THE CART. Keep the two types separate in
+  the mappers.
+  Depends on: 3a (images), otherwise use a placeholder.
+
+SLICE 3 - CART  (auth)
+  Files: api/cart.ts, features/cart/*, routes/Cart.tsx.
+  Endpoints:
+    GET    /api/user/carts/users/cart                      useCart()
+    POST   /api/user/carts/{productId}/quantity/{n}        useAddToCart()
+    PUT    /api/user/carts/{productId}/quantity/{n}        useSetCartQuantity()  [NEW]
+    DELETE /api/user/cart/product/{productId}              useRemoveFromCart()
+  Behavior to build for:
+    - POST fails with 400 if the product is ALREADY in the cart. So on a
+      product page: if it is in the cart show a quantity stepper (PUT), else
+      show "Add to cart" (POST).
+    - PUT overwrites; n = 0 removes the line; n > stock -> 400 message from the
+      backend - show it inline.
+    - Cart badge in the header (sum of quantities), fed by useCart().
+    - Cart page: line items, stepper, remove, total (totalPrice), button to
+      checkout (disabled when empty).
+  Logged-out user pressing "Add to cart": send to /login?from=...
+
+SLICE 4 - ADDRESSES  (auth)
+  Files: api/addresses.ts, features/address/*, routes/Addresses.tsx.
+  Endpoints:
+    GET    /api/user/addresses                   useAddresses()
+    POST   /api/user/addresses                   useAddAddress()
+    PATCH  /api/user/addresses/{id}              useUpdateAddress()   [NEW]
+    DELETE /api/user/addresses/{id}              useDeleteAddress()   [NEW]
+    PUT    /api/user/addresses/{id}              useSetDefaultAddress()
+  Validation (backend, entity level - returns 400 as a field->message object):
+    street >= 5 chars, city >= 4, state >= 2, zip >= 6, country >= 2.
+    Mirror these in the form so the user sees errors before submitting.
+  UI: list with a "Default" badge, add/edit form, delete with confirm,
+  "Make default" button. Warn if the user has addresses but none is default.
+
+SLICE 5 - CHECKOUT + ORDERS  (auth, the delicate one)
+  Files: api/orders.ts, api/payments.ts, features/checkout/*,
+         routes/Checkout.tsx, OrderConfirmation.tsx, Orders.tsx, OrderDetail.tsx.
+  Endpoints:
+    POST /api/user/orders/placeOrder                 header Idempotency-Key (required)
+    POST /api/user/payments/checkout/{orderId}?paymentMethod=...
+    GET  /api/user/payments/order/{orderId}          poll status          [NEW]
+    GET  /api/user/orders                            history              [NEW]
+    GET  /api/user/orders/{orderId}                  detail               [NEW]
+
+  Flow:
+    1. Guard: cart not empty AND a default address exists (else send the user
+       to fix it - see 3f). Show the address that will be used.
+    2. "Place order": generate ONE UUID (crypto.randomUUID()) per checkout
+       attempt and send it as Idempotency-Key. Keep it in a ref/sessionStorage
+       so a retry after a network error or double-click REUSES the same key;
+       the backend then returns the same order instead of creating a second.
+       Generate a NEW key only after the cart changes or the order is paid /
+       abandoned. Disable the button while the request is in flight.
+       -> 201 OrderDto (status PENDING). Stock is now reserved for ~15 min.
+    3. Choose payment method: "cash on delivery" | "debit card" | "credit card".
+    4. POST checkout/{orderId}?paymentMethod=... -> 201 PaymentDto.
+         - cash on delivery: paymentStaus = PENDING, no checkoutUrl -> go to the
+           confirmation page.
+         - card: redirect the browser to checkoutUrl (window.location).
+    5. Confirmation page polls GET /payments/order/{orderId} (every 2-3 s,
+       stop at a final state or after a timeout) and maps paymentStaus:
+           INITIATED / PENDING / AUTHORIZED -> "Waiting for payment"
+           CAPTURED / PAID                  -> success
+           FAILED / EXPIRED / VOIDED        -> failed, offer retry
+           REFUNDED / PARTIALLY_REFUNDED    -> refunded
+       Also read orderStatus from GET /orders/{orderId}: PENDING -> CONFIRMED on
+       payment success; EXPIRED if the 15 minutes ran out.
+       (Field name is spelled "paymentStaus" in the API - a backend typo. Use it
+       as-is in the API layer and expose a clean name to components.)
+    6. Orders page: list + detail. OrderStatus values: PENDING, PROCESSING,
+       READY_FOR_PICKUP, SHIPPED, OUT_FOR_DELIVERY, DELIVERED, FAILED_ATTEMPT,
+       RETURNED, CANCELLED, CONFIRMED, EXPIRED.
+  Errors to handle: 400 (empty cart, no default address, stock no longer
+  enough, order not payable in its status), 404 (order not found / not yours).
+  After a successful order, invalidate the cart query.
+  Depends on: 3b, 3c (ask about the return URL).
+
+SLICE 6 - ADMIN  (last, behind RequireAdmin, under /admin)
+  Files: api/admin.ts (or split per domain), features/admin/*, routes/admin/*.
+  Endpoints available:
+    Products:   POST   /api/admin/categories/{categoryId}/product    create
+                PUT    /api/admin/products/{productId}               update
+                DELETE /api/admin/products/{productId}               delete
+                PUT    /api/admin/products/{productId}/image         multipart, field "image"
+                GET    /api/admin/products/count                     dashboard number
+                (400 "No Products exists yet!" when the count is 0 - show 0.)
+    Categories: POST   /api/admin/categories                         create
+                PUT    /api/admin/categories/{id}                    update
+                DELETE /api/admin/categories/{id}                    delete (returns a plain string)
+    Carts:      GET    /api/admin/carts                              all carts (400 if none)
+                GET    /api/admin/carts/users/cart/{userEmail}       by email
+                DELETE /api/admin/carts/{cartId}/product/{productId}
+                PUT    /api/admin/cart/products/{productId}/quantity/{n}
+                       NOTE: acts on the ADMIN'S OWN cart, not a chosen user's.
+                       Do not build UI for it.
+    Addresses:  GET /api/admin/addresses, GET /api/admin/addresses/{id},
+                GET /api/admin/addresses/user/{userId},
+                PUT /api/admin/addresses/{id}, DELETE /api/admin/addresses/{id}
+  NOT available (do not design screens for these): admin order list/status
+  change, user list, payments list. Would need new backend endpoints.
+  Suggested screens: dashboard (product count), products table + create/edit
+  form + image upload, categories table + form, carts viewer.
+
+
+6. SUGGESTED FOLDER LAYOUT
+--------------------------
+  src/
+    api/         client.ts, types.ts (generated), errors.ts, auth.ts, products.ts,
+                 categories.ts, cart.ts, addresses.ts, orders.ts, payments.ts, admin.ts
+    routes/      one file per page; admin/ subfolder
+    components/  Button, Spinner, ErrorMessage, Pagination, ProductCard, Price
+    features/    product/, cart/, address/, checkout/, admin/
+    hooks/       useAuth.ts, useSearchParamsState.ts (pagination in the URL)
+
+
+7. BACKEND FOLLOW-UPS (not frontend work, but they block or degrade the UI)
+---------------------------------------------------------------------------
+  - Serve /images/** (3a).
+  - Validate paymentMethod and return 400 for unknown values (3b).
+  - Fix the "paymentStaus" typo in PaymentDto (would be a breaking change:
+    coordinate with slice 5).
+  - CORS: allowCredentials(true) and origin http://localhost:5173, no "*".
+  - pom.xml: Lombok has scope "annotationProcessor" (Gradle-only) so the
+    command-line Maven build fails; change it to "provided".
+
+
+8. DEFINITION OF DONE PER SLICE
+-------------------------------
+  - npm run lint and npm run build pass.
+  - Every query has loading + error handling.
+  - Tried manually against the running backend: happy path, logged-out path,
+    and at least one 400 and one 404.
+  - Diff reviewed before starting the next slice.
