@@ -1,0 +1,30 @@
+name: CI                      # The name shown in the GitHub "Actions" tab
+
+on:                           # TRIGGERS: when should this run?
+  pull_request:               # On every pull request (any branch)
+  push:
+    branches: [ main ]        # And on every push to main
+
+jobs:
+  build-and-test:             # The job's ID (you choose the name)
+    runs-on: ubuntu-latest    # The RUNNER: a fresh Linux VM. Docker is preinstalled,
+    # which is why Testcontainers works here without setup.
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+        # The runner starts empty, so this step downloads your repo onto it.
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'oracle'   # A free, standard build of OpenJDK
+          java-version: '25'      # ← change to match your pom.xml
+          cache: maven            # Saves downloaded dependencies between runs,
+          # so later runs take ~1 min instead of ~5
+
+      - name: Build and run all tests
+        run: ./mvnw -B verify
+        # -B = "batch mode": no interactive prompts and cleaner logs for machines.
+        # If this command fails (any test fails), the step fails,
+        # the job fails, and the PR gets a red ❌.
