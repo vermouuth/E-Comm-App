@@ -24,7 +24,7 @@ jobs:
           # so later runs take ~1 min instead of ~5
 
       - name: Build and run all tests
-        run: ./mvnw -B verify
+        run: chmod +x sb-ecomm/sb-ecomm/mvnw && sb-ecomm/sb-ecomm/mvnw -B verify
         # -B = "batch mode": no interactive prompts and cleaner logs for machines.
         # If this command fails (any test fails), the step fails,
         # the job fails, and the PR gets a red ❌.
